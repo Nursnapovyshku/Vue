@@ -9,8 +9,10 @@ import {
   it,
   vi,
 } from "vitest";
-import { createApp, nextTick } from "vue";
+import { createApp, h, nextTick } from "vue";
 import { createPinia } from "pinia";
+import { createMemoryHistory, createRouter } from "vue-router";
+import ruRU from "ant-design-vue/es/locale/ru_RU";
 import {
   Alert,
   Button,
@@ -27,7 +29,10 @@ import {
   Select,
   message,
 } from "ant-design-vue";
+import TasksView from "../src/views/TasksView.vue";
 import App from "../src/App.vue";
+import { createAppRouter } from "../src/router";
+import { AUTH_STORAGE_KEY } from "../src/stores/auth";
 import { TASK_STORAGE_KEY } from "../src/stores/tasks";
 
 const mounted = [];
@@ -67,12 +72,16 @@ beforeAll(() => {
   HTMLElement.prototype.scrollIntoView = vi.fn();
 });
 
-beforeEach(() => localStorage.clear());
+beforeEach(() => {
+  localStorage.clear();
+  vi.stubGlobal("fetch", vi.fn());
+});
 
 afterEach(() => {
   mounted.splice(0).forEach((application) => application.unmount());
   message.destroy();
   document.body.innerHTML = "";
+  vi.unstubAllGlobals();
 });
 
 function example(id, overrides = {}) {
@@ -97,7 +106,15 @@ function mountApp(tasks) {
     );
   const host = document.createElement("div");
   document.body.append(host);
-  const app = createApp(App).use(createPinia());
+  const router = createRouter({
+    history: createMemoryHistory(),
+    routes: [{ path: "/:pathMatch(.*)*", component: { render: () => null } }],
+  });
+  const app = createApp({
+    render: () => h(ConfigProvider, { locale: ruRU }, () => h(TasksView)),
+  })
+    .use(createPinia())
+    .use(router);
   components.forEach((component) => app.use(component));
   app.mount(host);
   const application = {
@@ -108,6 +125,28 @@ function mountApp(tasks) {
     },
   };
   mounted.push(application);
+  return application;
+}
+
+async function mountAuthApp() {
+  const pinia = createPinia();
+  const router = createAppRouter(pinia, createMemoryHistory());
+  await router.push("/tasks");
+  const host = document.createElement("div");
+  document.body.append(host);
+  const app = createApp(App).use(pinia).use(router);
+  components.forEach((component) => app.use(component));
+  app.mount(host);
+  const application = {
+    root: host,
+    router,
+    unmount() {
+      app.unmount();
+      host.remove();
+    },
+  };
+  mounted.push(application);
+  await flushPromises();
   return application;
 }
 
@@ -156,6 +195,47 @@ async function typeInto(input, value) {
 }
 
 describe("Taskly application with Ant Design Vue", () => {
+  it("shows a login error, opens tasks after successful sign-in and protects them again after logout", async () => {
+    localStorage.setItem(
+      TASK_STORAGE_KEY,
+      JSON.stringify({ version: 1, tasks: [example("saved")] }),
+    );
+    fetch
+      .mockResolvedValueOnce({ ok: false, status: 400 })
+      .mockResolvedValue({
+        ok: true,
+        json: async () => ({ accessToken: "server-token" }),
+      });
+    const { root, router } = await mountAuthApp();
+    expect(router.currentRoute.value.path).toBe("/login");
+    expect(root.querySelector(".workspace")).toBeNull();
+
+    await typeInto(root.querySelector('input[autocomplete="username"]'), "emilys");
+    await typeInto(root.querySelector('input[autocomplete="current-password"]'), "wrong-password");
+    await click(root.querySelector('button[type="submit"]'));
+    await vi.waitFor(() =>
+      expect(root.querySelector(".login-error")?.textContent).toContain(
+        "Неверный логин или пароль.",
+      ),
+    );
+    expect(localStorage.getItem(AUTH_STORAGE_KEY)).toBeNull();
+
+    await typeInto(root.querySelector('input[autocomplete="current-password"]'), "emilyspass");
+    await click(root.querySelector('button[type="submit"]'));
+    await vi.waitFor(() =>
+      expect(root.querySelector(".task-title")?.textContent).toBe("Задача saved"),
+    );
+    expect(router.currentRoute.value.path).toBe("/tasks");
+    expect(localStorage.getItem(AUTH_STORAGE_KEY)).toBe("server-token");
+
+    await click(root.querySelector(".logout-button"));
+    await vi.waitFor(() => expect(root.querySelector("#login-title")).not.toBeNull());
+    expect(localStorage.getItem(AUTH_STORAGE_KEY)).toBeNull();
+    expect(JSON.parse(localStorage.getItem(TASK_STORAGE_KEY)).tasks).toHaveLength(1);
+    await router.push("/tasks");
+    expect(router.currentRoute.value.path).toBe("/login");
+  });
+
   it("validates a real create dialog, saves the entered task and restores it after remounting", async () => {
     const application = mountApp([]);
     const root = application.root;

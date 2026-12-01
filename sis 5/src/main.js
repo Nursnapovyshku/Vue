@@ -19,11 +19,15 @@ import "ant-design-vue/dist/reset.css";
 import dayjs from "dayjs";
 import "dayjs/locale/ru";
 import App from "./App.vue";
+import { createAppRouter } from "./router";
 import "./style.css";
 
 dayjs.locale("ru");
 
-const app = createApp(App).use(createPinia());
+// SIS 6: router использует то же хранилище Pinia, что и приложение.
+const pinia = createPinia();
+const router = createAppRouter(pinia);
+const app = createApp(App).use(pinia).use(router);
 [
   Alert,
   Button,
